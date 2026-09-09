@@ -1,0 +1,4 @@
+.conda/
+results/
+slurm-*.out
+*.Rhistory

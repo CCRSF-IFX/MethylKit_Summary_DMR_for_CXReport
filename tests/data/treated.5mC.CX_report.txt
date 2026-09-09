@@ -1,0 +1,4 @@
+chr1	9000	+	18	2	CG	CGA
+chr1	10000	+	18	2	CG	CGC
+chr1	22000	-	17	3	CG	CGG
+chr1	23000	-	17	3	CG	CGT

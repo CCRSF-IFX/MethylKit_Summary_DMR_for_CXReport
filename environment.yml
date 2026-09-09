@@ -1,0 +1,14 @@
+name: methylkit-cx
+channels:
+  - conda-forge
+  - bioconda
+  - nodefaults
+dependencies:
+  - r-base=4.4
+  - bioconductor-methylkit=1.32.0
+  - bioconductor-rtracklayer=1.66.0
+  # methylKit 1.32 imports data.table's `key<-`, removed in newer releases.
+  - r-data.table=1.16.4
+  - r-ggplot2>=3.5
+  - r-r.utils
+  - tabix
