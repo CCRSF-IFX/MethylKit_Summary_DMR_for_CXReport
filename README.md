@@ -52,7 +52,7 @@ Pairwise testing does not make one-sample conditions biologically replicated. Su
 
 ## Cluster setup
 
-From the repository root on Biowulf:
+From the repository root on HPC:
 
 ```bash
 bash bin/create_environment.sh
