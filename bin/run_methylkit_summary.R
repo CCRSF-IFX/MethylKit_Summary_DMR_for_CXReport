@@ -7,6 +7,7 @@ repo_dir <- normalizePath(file.path(dirname(script_path), ".."), winslash = "/",
 source(file.path(repo_dir, "R", "workflow_functions.R"))
 
 opts <- parse_cli(commandArgs(trailingOnly = TRUE))
+opts$repo_dir <- repo_dir
 opts$samplesheet <- normalizePath(opts$samplesheet, winslash = "/", mustWork = TRUE)
 opts$gtf <- normalizePath(opts$gtf, winslash = "/", mustWork = TRUE)
 if (!is.null(opts$cx_dir)) opts$cx_dir <- normalizePath(opts$cx_dir, winslash = "/", mustWork = TRUE)

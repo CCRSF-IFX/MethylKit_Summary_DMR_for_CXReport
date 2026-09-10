@@ -323,19 +323,37 @@ read_mark <- function(paths, samples, mark, opts) {
   dir.create(dbdir, recursive = TRUE, showWarnings = FALSE)
   treatment <- match(samples$condition, unique(samples$condition)) - 1L
   mark_label <- switch(mark, mc = "5mC", hmc = "5hmC", methylation = "methylation")
-  log_message("Reading %s CX reports with MethylKit", mark_label)
+  safe_ids <- gsub("[^A-Za-z0-9._-]", "_", samples$sample_id)
+  if (anyDuplicated(safe_ids)) stopf("Sample IDs are not unique after filename sanitization")
+  prepared_paths <- file.path(dbdir, paste0(safe_ids, ".txt.bgz"))
+  prepare_script <- file.path(opts$repo_dir, "bin", "prepare_cx_for_methylkit.sh")
+  if (!file.exists(prepare_script)) stopf("CX preparation script does not exist: %s", prepare_script)
+
+  log_message("Streaming %s CX reports into MethylKit databases", mark_label)
+  for (i in seq_along(paths)) {
+    status <- system2(
+      "bash",
+      c(
+        shQuote(prepare_script),
+        shQuote(paths[[i]]),
+        shQuote(prepared_paths[[i]]),
+        shQuote(samples$sample_id[[i]]),
+        shQuote(opts$assembly),
+        as.character(opts$mincov)
+      )
+    )
+    if (!identical(status, 0L)) stopf("Failed to prepare CX report for sample '%s'", samples$sample_id[[i]])
+  }
+
+  log_message("Opening %s tabix databases with MethylKit", mark_label)
   raw <- methylKit::methRead(
-    location = as.list(paths),
+    location = as.list(prepared_paths),
     sample.id = as.list(samples$sample_id),
     assembly = opts$assembly,
-    pipeline = "bismarkCytosineReport",
-    header = FALSE,
     context = "CpG",
     resolution = "base",
     treatment = treatment,
-    dbtype = "tabix",
-    dbdir = dbdir,
-    mincov = opts$mincov
+    dbtype = "tabix"
   )
   if (opts$normalize_coverage && length(raw) > 1L) {
     log_message("Median-normalizing %s coverage", mark_label)

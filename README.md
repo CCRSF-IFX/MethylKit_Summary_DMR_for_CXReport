@@ -41,6 +41,7 @@ The GTF/GFF3 chromosome names must match the CX reports. A `gene_id` attribute i
 - Promoters are one region per gene, from 2,000 bp upstream to 500 bp downstream of the strand-aware gene TSS by default.
 - Gene bodies use the full annotated gene span.
 - Only CpG records meeting `--mincov` (default 10 reads) are imported.
+- CX reports are filtered as a stream before R starts the MethylKit analysis. The workflow writes covered CpGs directly to MethylKit-native bgzip/tabix databases, avoiding memory use proportional to the full CX report size.
 - Regional fractions are count-weighted: `methylated reads / (methylated + unmethylated reads)`.
 - Coverage is median-normalized across samples by default. Disable with `--normalize-coverage false`.
 - When all condition labels are identical, DMR analysis is skipped.
@@ -52,7 +53,7 @@ Pairwise testing does not make one-sample conditions biologically replicated. Su
 
 ## Cluster setup
 
-From the repository root on HPC:
+From the repository root on Biowulf:
 
 ```bash
 bash bin/create_environment.sh
@@ -97,7 +98,7 @@ sbatch slurm/run_methylkit.slurm \
   --outdir /path/to/new_results_directory
 ```
 
-The output directory must be new or empty. This prevents a rerun from silently mixing current output with MethylKit tabix databases from an earlier run.
+The output directory must be new or empty. This prevents a rerun from silently mixing current output with MethylKit tabix databases from an earlier run. Allow working disk space for the filtered CpG databases and their temporary uncompressed bodies during import.
 
 ## Output layout
 
