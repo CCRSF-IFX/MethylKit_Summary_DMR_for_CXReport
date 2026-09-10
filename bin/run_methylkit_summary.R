@@ -14,13 +14,17 @@ opts$outdir <- normalizePath(opts$outdir, winslash = "/", mustWork = FALSE)
 
 prepare_outdir(opts$outdir)
 samples <- read_samplesheet(opts$samplesheet)
-marks <- switch(opts$marks, both = c("mc", "hmc"), mc = "mc", hmc = "hmc")
+marks <- select_marks(samples, opts)
+input_mode <- if (identical(marks, c("mc", "hmc"))) "separate 5mC and 5hmC" else paste(marks, collapse = ", ")
+opts$detected_input_mode <- input_mode
+log_message("Detected input mode: %s", input_mode)
 report_paths <- resolve_report_paths(samples, opts, marks)
 regions <- build_gene_regions(opts$gtf, opts$promoter_upstream, opts$promoter_downstream)
 
 resolved_sheet <- copy(as.data.table(samples))
 if ("mc" %in% marks) resolved_sheet[, mc_cx_report := report_paths$mc]
 if ("hmc" %in% marks) resolved_sheet[, hmc_cx_report := report_paths$hmc]
+if ("methylation" %in% marks) resolved_sheet[, cx_report := report_paths$methylation]
 fwrite(resolved_sheet, file.path(opts$outdir, "resolved_samplesheet.tsv"), sep = "\t")
 
 summaries <- list()
@@ -28,23 +32,35 @@ dmr_results <- list()
 plot_files <- character()
 
 for (mark in marks) {
-  assay <- if (mark == "mc") "promoter_5mC" else "gene_body_5hmC"
-  feature_type <- if (mark == "mc") "promoter" else "gene_body"
-  region_set <- regions[[feature_type]]
   raw <- read_mark(report_paths[[mark]], samples, mark, opts)
-  aggregate <- summarize_regions(raw, region_set, samples, assay, feature_type)
-  summaries[[assay]] <- aggregate$summary
+  analysis_specs <- switch(
+    mark,
+    mc = list(list(assay = "promoter_5mC", feature_type = "promoter")),
+    hmc = list(list(assay = "gene_body_5hmC", feature_type = "gene_body")),
+    methylation = list(
+      list(assay = "promoter_methylation", feature_type = "promoter"),
+      list(assay = "gene_body_methylation", feature_type = "gene_body")
+    )
+  )
 
-  long_path <- file.path(opts$outdir, "tables", paste0(assay, ".gene_fractions.tsv"))
-  matrix_path <- file.path(opts$outdir, "tables", paste0(assay, ".fraction_matrix.tsv"))
-  fwrite(aggregate$summary, long_path, sep = "\t", na = "NA")
-  write_matrix(aggregate$summary, matrix_path)
+  for (spec in analysis_specs) {
+    assay <- spec$assay
+    feature_type <- spec$feature_type
+    region_set <- regions[[feature_type]]
+    aggregate <- summarize_regions(raw, region_set, samples, assay, feature_type)
+    summaries[[assay]] <- aggregate$summary
 
-  pca_path <- file.path(opts$outdir, "plots", paste0(assay, ".pca.png"))
-  if (plot_pca(aggregate$summary, samples, pca_path)) plot_files <- c(plot_files, pca_path)
+    long_path <- file.path(opts$outdir, "tables", paste0(assay, ".gene_fractions.tsv"))
+    matrix_path <- file.path(opts$outdir, "tables", paste0(assay, ".fraction_matrix.tsv"))
+    fwrite(aggregate$summary, long_path, sep = "\t", na = "NA")
+    write_matrix(aggregate$summary, matrix_path)
 
-  if (uniqueN(samples$condition) > 1L) {
-    dmr_results[[assay]] <- run_pairwise_dmr(aggregate$regional, region_set, samples, assay, feature_type, opts)
+    pca_path <- file.path(opts$outdir, "plots", paste0(assay, ".pca.png"))
+    if (plot_pca(aggregate$summary, samples, pca_path)) plot_files <- c(plot_files, pca_path)
+
+    if (uniqueN(samples$condition) > 1L) {
+      dmr_results[[assay]] <- run_pairwise_dmr(aggregate$regional, region_set, samples, assay, feature_type, opts)
+    }
   }
 }
 

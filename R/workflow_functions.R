@@ -26,7 +26,7 @@ parse_cli <- function(args) {
     gtf = NULL,
     assembly = NULL,
     outdir = NULL,
-    marks = "both",
+    marks = "auto",
     mincov = 10L,
     min_per_group = 1L,
     promoter_upstream = 2000L,
@@ -52,11 +52,12 @@ parse_cli <- function(args) {
     "",
     "Input resolution:",
     "  Optional columns mc_cx_report and hmc_cx_report give exact paths.",
-    "  A cx_report column is accepted when --marks selects only one mark.",
-    "  Otherwise --cx-dir is searched recursively by sample ID and mark token.",
+    "  A cx_report column identifies a generic bisulfite methylation report.",
+    "  Otherwise --cx-dir is searched recursively and input type is inferred.",
     "",
     "Options:",
-    "  --marks both|mc|hmc         Marks to analyze [both]",
+    "  --marks auto|both|mc|hmc|methylation",
+    "                              Input type [auto]",
     "  --mincov INT                Minimum per-CpG read coverage [10]",
     "  --min-per-group INT         Samples/group required at a DMR region [1]",
     "  --promoter-upstream INT     Bases upstream of TSS [2000]",
@@ -103,7 +104,9 @@ parse_cli <- function(args) {
   if (opts$dmr_qvalue > 1) stopf("--dmr-qvalue must be between 0 and 1")
   opts$normalize_coverage <- parse_bool(opts$normalize_coverage, "--normalize-coverage")
   opts$marks <- tolower(opts$marks)
-  if (!opts$marks %in% c("both", "mc", "hmc")) stopf("--marks must be both, mc, or hmc")
+  if (!opts$marks %in% c("auto", "both", "mc", "hmc", "methylation")) {
+    stopf("--marks must be auto, both, mc, hmc, or methylation")
+  }
   opts
 }
 
@@ -141,19 +144,72 @@ resolve_relative_path <- function(path, base_dir) {
   normalizePath(path, winslash = "/", mustWork = FALSE)
 }
 
-discover_report <- function(sample_id, mark, candidates, extra_regex) {
+discover_report <- function(sample_id, mark, candidates, extra_regex = NULL) {
   basenames <- basename(candidates)
   sample_match <- grepl(sample_id, basenames, fixed = TRUE)
   report_match <- grepl("CX_report", basenames, ignore.case = TRUE)
-  mark_match <- grepl(extra_regex, basenames, ignore.case = TRUE, perl = TRUE)
+  mark_match <- if (mark == "methylation") {
+    rep(TRUE, length(candidates))
+  } else {
+    grepl(extra_regex, basenames, ignore.case = TRUE, perl = TRUE)
+  }
   if (mark == "mc") mark_match <- mark_match & !grepl("5hmc", basenames, ignore.case = TRUE)
   hits <- candidates[sample_match & report_match & mark_match]
   if (length(hits) != 1L) {
-    label <- if (mark == "mc") "5mC" else "5hmC"
+    label <- switch(mark, mc = "5mC", hmc = "5hmC", methylation = "methylation")
     if (!length(hits)) stopf("No %s CX report found for sample '%s'", label, sample_id)
     stopf("Multiple %s CX reports found for sample '%s': %s", label, sample_id, paste(hits, collapse = ", "))
   }
   hits[[1L]]
+}
+
+select_marks <- function(samples, opts) {
+  if (opts$marks != "auto") {
+    return(switch(
+      opts$marks,
+      both = c("mc", "hmc"),
+      mc = "mc",
+      hmc = "hmc",
+      methylation = "methylation"
+    ))
+  }
+
+  has_complete_column <- function(column) {
+    column %in% names(samples) &&
+      all(!is.na(samples[[column]]) & nzchar(trimws(as.character(samples[[column]]))))
+  }
+  if (has_complete_column("mc_cx_report") && has_complete_column("hmc_cx_report")) return(c("mc", "hmc"))
+  if (has_complete_column("cx_report")) return("methylation")
+  if (is.null(opts$cx_dir) || !dir.exists(opts$cx_dir)) {
+    stopf("--marks auto requires complete report-path columns or an existing --cx-dir")
+  }
+
+  candidates <- list.files(
+    opts$cx_dir,
+    recursive = TRUE,
+    full.names = TRUE,
+    pattern = "CX_report.*\\.txt(\\.gz)?$",
+    ignore.case = TRUE
+  )
+  if (!length(candidates)) stopf("No CX reports found under --cx-dir: %s", opts$cx_dir)
+  basenames <- basename(candidates)
+  counts <- lapply(samples$sample_id, function(sample_id) {
+    sample_hits <- basenames[grepl(sample_id, basenames, fixed = TRUE)]
+    c(
+      total = length(sample_hits),
+      mc = sum(grepl(opts$mc_regex, sample_hits, ignore.case = TRUE, perl = TRUE) &
+                 !grepl("5hmc", sample_hits, ignore.case = TRUE)),
+      hmc = sum(grepl(opts$hmc_regex, sample_hits, ignore.case = TRUE, perl = TRUE))
+    )
+  })
+  counts <- do.call(rbind, counts)
+  if (all(counts[, "mc"] == 1L & counts[, "hmc"] == 1L)) return(c("mc", "hmc"))
+  if (all(counts[, "total"] == 1L)) return("methylation")
+
+  stopf(paste0(
+    "Could not infer whether CX reports are mark-specific or generic. ",
+    "Use exact sample-sheet columns or set --marks both, mc, hmc, or methylation."
+  ))
 }
 
 resolve_report_paths <- function(samples, opts, marks) {
@@ -165,8 +221,8 @@ resolve_report_paths <- function(samples, opts, marks) {
                              pattern = "CX_report.*\\.txt(\\.gz)?$", ignore.case = TRUE)
   }
 
-  column_for <- c(mc = "mc_cx_report", hmc = "hmc_cx_report")
-  regex_for <- c(mc = opts$mc_regex, hmc = opts$hmc_regex)
+  column_for <- c(mc = "mc_cx_report", hmc = "hmc_cx_report", methylation = "cx_report")
+  regex_for <- c(mc = opts$mc_regex, hmc = opts$hmc_regex, methylation = NA_character_)
   resolved <- list()
   for (mark in marks) {
     column <- column_for[[mark]]
@@ -266,7 +322,8 @@ read_mark <- function(paths, samples, mark, opts) {
   dbdir <- file.path(opts$outdir, "methylkit_db", mark)
   dir.create(dbdir, recursive = TRUE, showWarnings = FALSE)
   treatment <- match(samples$condition, unique(samples$condition)) - 1L
-  log_message("Reading %s CX reports with MethylKit", if (mark == "mc") "5mC" else "5hmC")
+  mark_label <- switch(mark, mc = "5mC", hmc = "5hmC", methylation = "methylation")
+  log_message("Reading %s CX reports with MethylKit", mark_label)
   raw <- methylKit::methRead(
     location = as.list(paths),
     sample.id = as.list(samples$sample_id),
@@ -281,7 +338,7 @@ read_mark <- function(paths, samples, mark, opts) {
     mincov = opts$mincov
   )
   if (opts$normalize_coverage && length(raw) > 1L) {
-    log_message("Median-normalizing %s coverage", if (mark == "mc") "5mC" else "5hmC")
+    log_message("Median-normalizing %s coverage", mark_label)
     raw <- methylKit::normalizeCoverage(raw, method = "median", save.db = TRUE, dbdir = dbdir)
   }
   raw
@@ -502,8 +559,9 @@ write_html_report <- function(opts, samples, qc, dmr_manifest, plot_files) {
     "table{border-collapse:collapse;width:100%;font-size:.9rem}th,td{border:1px solid #ddd;padding:.4rem;text-align:left}",
     "th{background:#f2f5f7}figure{margin:2rem 0}img{max-width:100%;height:auto}code{background:#f4f4f4;padding:.1rem .25rem}</style></head><body>",
     "<h1>MethylKit CX report summary</h1>",
-    sprintf("<p><b>Assembly:</b> %s<br><b>Samples:</b> %d<br><b>Conditions:</b> %s<br><b>Minimum CpG coverage:</b> %d</p>",
-            html_escape(opts$assembly), nrow(samples), html_escape(paste(unique(samples$condition), collapse = ", ")), opts$mincov),
+    sprintf("<p><b>Assembly:</b> %s<br><b>Input mode:</b> %s<br><b>Samples:</b> %d<br><b>Conditions:</b> %s<br><b>Minimum CpG coverage:</b> %d</p>",
+            html_escape(opts$assembly), html_escape(opts$detected_input_mode), nrow(samples),
+            html_escape(paste(unique(samples$condition), collapse = ", ")), opts$mincov),
     sprintf("<p>%s</p>", html_escape(dmr_note)),
     "<h2>Sample metrics</h2>", html_table(qc),
     "<h2>Plots</h2>", images,
