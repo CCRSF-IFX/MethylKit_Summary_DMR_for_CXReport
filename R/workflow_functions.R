@@ -362,16 +362,41 @@ read_mark <- function(paths, samples, mark, opts) {
   raw
 }
 
-summarize_regions <- function(raw, region_set, samples, assay, feature_type) {
+summarize_regions <- function(raw, region_set, samples, assay, feature_type, opts) {
   log_message("Aggregating %s over %s regions", assay, feature_type)
-  regional <- methylKit::regionCounts(
-    raw,
-    region_set$regions,
-    cov.bases = 0,
-    strand.aware = FALSE,
-    chunk.size = 250000,
-    save.db = TRUE,
-    suffix = paste0(assay, "_regions")
+  suffix <- paste0(assay, "_regions")
+  collapse_script <- file.path(opts$repo_dir, "bin", "collapse_methylkit_regions.sh")
+  regional_paths <- character(length(raw))
+  for (i in seq_along(raw)) {
+    source_path <- raw[[i]]@dbpath
+    regional_paths[[i]] <- paste0(sub("\\.txt\\.bgz$", "", source_path), "_", suffix, ".txt.bgz")
+    count_error <- NULL
+    tryCatch(
+      methylKit::regionCounts(
+        raw[[i]],
+        region_set$regions,
+        cov.bases = 0,
+        strand.aware = FALSE,
+        chunk.size = 250000,
+        save.db = TRUE,
+        suffix = suffix
+      ),
+      error = function(e) count_error <<- conditionMessage(e)
+    )
+    if (!is.null(count_error) && !grepl("index build failed", count_error, fixed = TRUE)) {
+      stopf("MethylKit region counting failed for sample '%s': %s", samples$sample_id[[i]], count_error)
+    }
+    status <- system2("bash", c(shQuote(collapse_script), shQuote(regional_paths[[i]])))
+    if (!identical(status, 0L)) stopf("Failed to sort regional counts for sample '%s'", samples$sample_id[[i]])
+  }
+  regional <- methylKit::methRead(
+    location = as.list(regional_paths),
+    sample.id = as.list(samples$sample_id),
+    assembly = opts$assembly,
+    context = "CpG",
+    resolution = "region",
+    treatment = raw@treatment,
+    dbtype = "tabix"
   )
   rows <- vector("list", length(regional))
   for (i in seq_along(regional)) {

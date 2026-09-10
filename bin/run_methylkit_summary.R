@@ -48,7 +48,7 @@ for (mark in marks) {
     assay <- spec$assay
     feature_type <- spec$feature_type
     region_set <- regions[[feature_type]]
-    aggregate <- summarize_regions(raw, region_set, samples, assay, feature_type)
+    aggregate <- summarize_regions(raw, region_set, samples, assay, feature_type, opts)
     summaries[[assay]] <- aggregate$summary
 
     long_path <- file.path(opts$outdir, "tables", paste0(assay, ".gene_fractions.tsv"))
