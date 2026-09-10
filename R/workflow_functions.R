@@ -369,7 +369,9 @@ summarize_regions <- function(raw, region_set, samples, assay, feature_type) {
     region_set$regions,
     cov.bases = 0,
     strand.aware = FALSE,
-    save.db = FALSE
+    chunk.size = 250000,
+    save.db = TRUE,
+    suffix = paste0(assay, "_regions")
   )
   rows <- vector("list", length(regional))
   for (i in seq_along(regional)) {
